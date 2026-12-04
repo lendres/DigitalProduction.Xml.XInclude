@@ -286,7 +286,18 @@ public class XIncludingReader : XmlReader
 		}
 	}
 
-	public override int Depth { get => _reader.Depth; }
+	public override int Depth
+	{
+		get
+		{
+			int depth = _reader.Depth;
+			foreach (XmlReader reader in _readers)
+			{
+				depth += reader.Depth;
+			}
+			return depth;
+		}
+	}
 
 	public override bool EOF { get =>  _reader.EOF; }
 
