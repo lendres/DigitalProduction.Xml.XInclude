@@ -40,4 +40,28 @@ public class XmlTests
 		Assert.Equal(10000000, asset.Value);
 	}
 
+
+	/// <summary>
+	/// Included elements retain their position in the expanded document hierarchy.
+	/// </summary>
+	[Fact]
+	public void IncludedElementDepth()
+	{
+		using XIncludingReader reader = new(".\\Test Files\\airline.xml");
+		int includedRoots = 0;
+		while (reader.Read())
+		{
+			if (reader.NodeType == System.Xml.XmlNodeType.Element && (reader.LocalName == "employees" || reader.LocalName == "assets"))
+			{
+				Assert.Equal(1, reader.Depth);
+				includedRoots++;
+			}
+			else if (reader.NodeType == System.Xml.XmlNodeType.Element && (reader.LocalName == "employee" || reader.LocalName == "asset"))
+			{
+				Assert.Equal(2, reader.Depth);
+			}
+		}
+		Assert.Equal(2, includedRoots);
+	}
+
 } // End class.
