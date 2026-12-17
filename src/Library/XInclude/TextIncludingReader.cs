@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text;
 using System.Xml;
 
@@ -154,9 +153,8 @@ internal class TextIncludingReader : XmlReader
 		switch (_state)
 		{
 			case ReadState.Initial:
-				WebResponse wRes;
 				Stream stream = XIncludingReader.GetResource(_includeLocation.AbsoluteUri,
-					_includeLocation, _accept, _acceptCharset, _acceptLanguage, out wRes);
+					_includeLocation, _accept, _acceptCharset, _acceptLanguage, out _, out string contentType);
 				StreamReader reader;
 				/* According to the spec, encoding should be determined as follows:
 					* external encoding information, if available, otherwise
@@ -169,9 +167,8 @@ internal class TextIncludingReader : XmlReader
 				*/
 				try
 				{
-					// TODO: try to get "content-encoding" from wRes.Headers collection?
 					// If mime type is xml-aware, get resource encoding as per XML 1.0.
-					string contentType = wRes.ContentType.ToLower();
+					contentType = contentType.ToLowerInvariant();
 					if (contentType == "text/xml" ||
 						contentType == "application/xml" ||
 						contentType.StartsWith("text/") && contentType.EndsWith("+xml") ||
@@ -180,7 +177,7 @@ internal class TextIncludingReader : XmlReader
 						// Yes, that's xml, let's read encoding from the xml declaration.                    
 						reader = new StreamReader(stream, GetEncodingFromXMLDecl(_href));
 					}
-					else if (_encoding != null)
+					else if (!string.IsNullOrEmpty(_encoding))
 					{
 						// Try to use user-specified encoding.
 						Encoding enc;
@@ -199,7 +196,10 @@ internal class TextIncludingReader : XmlReader
 						// Fallback to UTF-8.
 						reader = new StreamReader(stream, Encoding.UTF8);
 					}
-					_value = reader.ReadToEnd();
+					using (reader)
+					{
+						_value = reader.ReadToEnd();
+					}
 					TextUtils.CheckForNonXmlChars(_value);
 				}
 				catch (ResourceException)
@@ -214,6 +214,10 @@ internal class TextIncludingReader : XmlReader
 				catch (IOException ioe)
 				{
 					throw new ResourceException("I/O error while fetching '" + _href + "'", ioe);
+				}
+				finally
+				{
+					stream.Dispose();
 				}
 				_state = ReadState.Interactive;
 				return true;
