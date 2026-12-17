@@ -1,6 +1,5 @@
 using DigitalProduction.Xml.XPointer;
 using System.Collections;
-using System.Net;
 using System.Security;
 using System.Xml;
 
@@ -32,6 +31,12 @@ internal struct FallbackState
 public class XIncludingReader : XmlReader
 {
 	#region Private fields
+
+	private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
+	{
+		UseCookies = false,
+		PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+	});
 
 	// XInclude keywords.
 	private readonly XIncludeKeywords	_keywords;
@@ -718,68 +723,58 @@ public class XIncludingReader : XmlReader
 		}
 	}
 
-	internal static Stream GetResource(string href, Uri includeLocation, string accept, string acceptCharset, string acceptLanguage, out WebResponse response)
+	internal static Stream GetResource(string href, Uri includeLocation, string accept, string acceptCharset, string acceptLanguage, out Uri responseUri, out string contentType)
 	{
-		WebRequest webRequest;
+		responseUri = includeLocation;
+		contentType = string.Empty;
+
 		try
 		{
-			webRequest = WebRequest.Create(includeLocation);
-		}
-		catch (NotSupportedException nse)
-		{
-			throw new ResourceException("URI schema is not supported: '" + href + "'", nse);
-		}
-		catch (SecurityException se)
-		{
-			throw new ResourceException("Security exception while fetching '" + href + "'", se);
-		}
-		// Add accept headers if this is HTTP request.
-		if (webRequest is HttpWebRequest httpWebRequest)
-		{
-			if (accept != null)
+			if (includeLocation.IsFile)
 			{
-				if (httpWebRequest.Accept == null || httpWebRequest.Accept == String.Empty)
-				{
-					httpWebRequest.Accept = accept;
-				}
-				else
-				{
-					httpWebRequest.Accept += "," + accept;
-				}
+				return File.OpenRead(includeLocation.LocalPath);
 			}
-			if (acceptCharset != null)
+
+			if (includeLocation.Scheme != Uri.UriSchemeHttp && includeLocation.Scheme != Uri.UriSchemeHttps)
 			{
-				if (httpWebRequest.Headers["Accept-Charset"] == null)
-				{
-					httpWebRequest.Headers.Add("Accept-Charset", acceptCharset);
-				}
-				else
-				{
-					httpWebRequest.Headers["Accept-Charset"] += ","+acceptCharset;
-				}
+				return new XmlUrlResolver().GetEntity(includeLocation, null, typeof(Stream)) as Stream ??
+					throw new ResourceException("Unsupported resource '" + href + "'");
 			}
-			if (acceptLanguage != null)
+
+			using HttpRequestMessage request = new(HttpMethod.Get, includeLocation);
+			if (!string.IsNullOrEmpty(accept))
 			{
-				httpWebRequest.Headers.Add("Accept-Language", "ru");
-				if (httpWebRequest.Headers["Accept-Language"] == null)
-				{
-					httpWebRequest.Headers.Add("Accept-Language", acceptLanguage);
-				}
-				else
-				{
-					httpWebRequest.Headers["Accept-Language"] += ","+acceptLanguage;
-				}
+				request.Headers.Add("Accept", accept);
+			}
+			if (!string.IsNullOrEmpty(acceptCharset))
+			{
+				request.Headers.Add("Accept-Charset", acceptCharset);
+			}
+			if (!string.IsNullOrEmpty(acceptLanguage))
+			{
+				request.Headers.Add("Accept-Language", acceptLanguage);
+			}
+
+			HttpResponseMessage response = _httpClient.Send(request, HttpCompletionOption.ResponseHeadersRead);
+			try
+			{
+				response.EnsureSuccessStatusCode();
+				responseUri = response.RequestMessage?.RequestUri ?? includeLocation;
+				contentType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
+				// The reader owns the stream and releases the connection when it closes.
+				return response.Content.ReadAsStream();
+			}
+			catch
+			{
+				response.Dispose();
+				throw;
 			}
 		}
-		try
+		catch (Exception exception) when (exception is HttpRequestException or IOException or UnauthorizedAccessException or
+			OperationCanceledException or NotSupportedException or SecurityException or FormatException or XmlException)
 		{
-			response = webRequest.GetResponse();
+			throw new ResourceException("Resource '" + href + "' cannot be fetched", exception);
 		}
-		catch (WebException we)
-		{
-			throw new ResourceException("Resource '" + href + "' cannot be fetched", we);
-		}
-		return response.GetResponseStream();
 	}
 
 	/// <summary>
@@ -818,26 +813,26 @@ public class XIncludingReader : XmlReader
 			if (_xmlResolver == null)
 			{
 				// No custom resolver.
-				Stream stream =  GetResource(href, includeLocation,
+				Stream stream = GetResource(href, includeLocation,
 					_reader.GetAttribute(_keywords.Accept) ?? string.Empty,
 					_reader.GetAttribute(_keywords.AcceptCharset) ?? string.Empty,
 					_reader.GetAttribute(_keywords.AcceptLanguage) ?? string.Empty,
-					out WebResponse wRes);
+					out Uri responseUri, out _);
 				// Push new base URI to the stack.
 				_baseURIs.Push(includeLocation);
 				// Push current reader to the stack.
 				_readers.Push(_reader);
 				if (xpointer != null)
 				{
-					_reader = new XPointerReader(wRes.ResponseUri, stream, _nameTable, xpointer);
+					_reader = new XPointerReader(responseUri, stream, _nameTable, xpointer);
 				}
 				else if (includeLocation.Fragment != String.Empty)
 				{
-					_reader = new XPointerReader(wRes.ResponseUri, stream, _nameTable, includeLocation.Fragment[1..]);
+					_reader = new XPointerReader(responseUri, stream, _nameTable, includeLocation.Fragment[1..]);
 				}
 				else
 				{
-					_reader = new XmlTextReader(wRes.ResponseUri.AbsoluteUri, stream, _nameTable);
+					_reader = new XmlTextReader(responseUri.AbsoluteUri, stream, _nameTable);
 					((XmlTextReader)_reader).Normalization = _normalization;
 					((XmlTextReader)_reader).WhitespaceHandling = _whiteSpaceHandling;
 				}
